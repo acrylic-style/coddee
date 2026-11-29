@@ -22,7 +22,7 @@ export class CodexSessionManager {
     this.persistedSessions = { ...initialPersistedSessions };
   }
 
-  getOrCreateState(sessionKey: string): SessionState {
+  getOrCreateState(sessionKey: string, workdir = this.workdir): SessionState {
     const existing = this.sessions.get(sessionKey);
     if (existing) {
       return existing;
@@ -34,8 +34,7 @@ export class CodexSessionManager {
       persistedThreadId: this.persistedSessions[sessionKey]?.threadId ?? null,
       busy: false,
       pendingTurns: [],
-      currentWorkdir:
-        this.persistedSessions[sessionKey]?.workdir ?? this.workdir,
+      currentWorkdir: this.persistedSessions[sessionKey]?.workdir ?? workdir,
       lastUsedAt: this.persistedSessions[sessionKey]?.lastUsedAt ?? Date.now(),
     };
     this.sessions.set(sessionKey, created);
@@ -55,12 +54,12 @@ export class CodexSessionManager {
     );
   }
 
-  async resetSession(sessionKey: string): Promise<void> {
+  async resetSession(
+    sessionKey: string,
+    workdir = this.workdir,
+  ): Promise<void> {
     await this.enqueueSequential(sessionKey, async () => {
-      const state = this.sessions.get(sessionKey);
-      if (!state) {
-        return;
-      }
+      const state = this.getOrCreateState(sessionKey, workdir);
 
       if (state.sessionId) {
         await this.runtime.closeSession(state.sessionId);
@@ -69,7 +68,6 @@ export class CodexSessionManager {
       state.sessionId = null;
       state.persistedThreadId = null;
       state.busy = false;
-      state.pendingTurns = [];
       state.lastUsedAt = Date.now();
       delete this.persistedSessions[sessionKey];
       await this.persistenceStore.saveAll(this.persistedSessions);

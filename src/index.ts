@@ -4,6 +4,8 @@ import {
   ButtonStyle,
   Client,
   GatewayIntentBits,
+  MessageFlags,
+  SlashCommandBuilder,
   Partials,
 } from "discord.js";
 import { createCodexInput } from "./attachmentUtils.js";
@@ -12,6 +14,7 @@ import { serve } from "@hono/node-server";
 import { loadWebConfig } from "./webConfig.js";
 import { createWebStore } from "./webStore.js";
 import { createWebApp } from "./webServer.js";
+import { ChannelWorkdirs } from "./channelWorkdirs.js";
 import { loadGitHubAppAuth } from "./githubAppAuth.js";
 import { loadConfig } from "./config.js";
 import {
@@ -68,6 +71,10 @@ function startTypingIndicator(sendTyping: () => Promise<unknown>): () => void {
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  const channelWorkdirs = new ChannelWorkdirs(
+    "data/channel-workdirs",
+    process.env.CODEX_WORKDIR_ROOT?.trim() || config.codexWorkdir,
+  );
   const webConfig = loadWebConfig();
   const webStore = webConfig && createWebStore("data/web", config.codexWorkdir);
   await webStore?.load();
@@ -144,7 +151,55 @@ async function main(): Promise<void> {
       })
     : null;
 
+  client.on("interactionCreate", async (interaction) => {
+    if (
+      !interaction.isChatInputCommand() ||
+      interaction.commandName !== "workdir"
+    )
+      return;
+    if (!config.allowedDiscordUserIds.has(interaction.user.id)) {
+      await interaction.reply({
+        content: "この Bot の利用は許可ユーザーに限定されています。",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      const requested = interaction.options.getString("path", true).trim();
+      if (!requested) throw new Error("Empty workdir");
+      const { workdir } = await channelWorkdirs.set(
+        interaction.channelId,
+        requested,
+      );
+      await interaction.editReply({
+        content: `このチャンネルの作業ディレクトリを変更しました。\n${workdir}`,
+        allowedMentions: { parse: [] },
+      });
+    } catch {
+      await interaction.editReply(
+        "許可されたルート内にある、実在するディレクトリを指定してください。",
+      );
+    }
+  });
+
   client.once("clientReady", () => {
+    void client.application?.commands
+      .create(
+        new SlashCommandBuilder()
+          .setName("workdir")
+          .setDescription("このチャンネルのCodex作業ディレクトリを変更する")
+          .addStringOption((option) =>
+            option
+              .setName("path")
+              .setDescription("絶対パス、または許可ルートからの相対パス")
+              .setRequired(true),
+          ),
+      )
+      .catch((error: unknown) =>
+        logger.error("Failed to register /workdir", { error: String(error) }),
+      );
+
     logger.info("Discord bot ready", {
       botUserId: client.user?.id,
     });
@@ -201,16 +256,32 @@ async function main(): Promise<void> {
     const mentionsBot = message.mentions.users.has(client.user.id);
     if (!mentionsBot) return;
 
-    // Dynamic tools are registered at thread creation.
-    const sessionKey = protectedFetchEnabled
-      ? `message-history-attachments:protected-fetch:${message.channelId}`
-      : `message-history-attachments:${message.channelId}`;
-
     if (!config.allowedDiscordUserIds.has(message.author.id)) {
       await message.reply("この Bot の利用は許可ユーザーに限定されています。");
       return;
     }
 
+    const override = await channelWorkdirs
+      .get(message.channelId)
+      .catch((error: unknown) => {
+        logger.error("Failed to load channel workdir", {
+          error: String(error),
+        });
+        return null;
+      });
+    if (override === null) {
+      await message.reply(
+        "このチャンネルの作業ディレクトリを読み込めませんでした。",
+      );
+      return;
+    }
+    // Dynamic tools are registered at thread creation.
+    const sessionKey = [
+      "message-history-attachments",
+      ...(protectedFetchEnabled ? ["protected-fetch"] : []),
+      message.channelId,
+      ...(override ? [override.revision] : []),
+    ].join(":");
     const content = stripBotMention(message.content, client.user.id);
     const attachments = [...message.attachments.values()];
     const hasAttachments = attachments.length > 0;
@@ -291,8 +362,8 @@ async function main(): Promise<void> {
     }
 
     if (lower === "reset") {
-      await sessions.resetSession(sessionKey);
-      await textReadSessions.resetSession(sessionKey);
+      await sessions.resetSession(sessionKey, override?.workdir);
+      await textReadSessions.resetSession(sessionKey, override?.workdir);
       await message.reply(
         "このチャンネルの Codex セッションをリセットしました。",
       );
@@ -300,6 +371,7 @@ async function main(): Promise<void> {
     }
 
     if (lower === "status") {
+      sessions.getOrCreateState(sessionKey, override?.workdir);
       const status = await sessions.getStatus(sessionKey);
       await message.reply(
         [
@@ -421,7 +493,12 @@ async function main(): Promise<void> {
         config.reminderTimeZone,
       );
 
-      const result = await (readOnly ? textReadSessions : sessions).enqueueTurn(
+      const selectedSessions = readOnly ? textReadSessions : sessions;
+      const { currentWorkdir } = selectedSessions.getOrCreateState(
+        sessionKey,
+        override?.workdir,
+      );
+      const result = await selectedSessions.enqueueTurn(
         sessionKey,
         {
           messageId: message.id,
@@ -495,7 +572,11 @@ async function main(): Promise<void> {
           for (const file of new Set(result.webDownloadPaths)) {
             if (typeof file !== "string" || !file.trim()) continue;
             try {
-              const id = await webStore.publish(file, available);
+              const id = await webStore.publish(
+                file,
+                available,
+                currentWorkdir,
+              );
               webLinks.push(`${webConfig.baseUrl}/d/${id}`);
             } catch {
               webLinks.push("指定ファイルの共有リンクを発行できませんでした。");
@@ -541,7 +622,7 @@ async function main(): Promise<void> {
           : "";
       const reply = await attachReplyFiles(
         result.text,
-        config.codexWorkdir,
+        currentWorkdir,
         Math.max(0, 10 - (result.attachments?.length ?? 0)),
       );
       const files = [

@@ -16,6 +16,7 @@ Discordの通常のテキスト依頼でCodexの自動レビュー（Approve for
 
 - `@bot <prompt>`: Codex に会話を送る
 - `@bot status`: セッション状態を確認
+- `/workdir path:<ディレクトリ>` で、そのチャンネルまたはスレッドの作業ディレクトリを変更。許可ユーザーのみ実行でき、変更後の依頼から新しいCodexセッションを使います。設定は再起動後も保持されます。相対パスは `CODEX_WORKDIR_ROOT` を基準とし、絶対パスも同じルート内に限定されます。ルートの既定値は `CODEX_WORKDIR` です。
 - `@bot reset`: セッションを破棄
 - `@bot voice join`: 参加中のVCで議事録を開始
 - `@bot voice leave`: 記録を終了して議事録を投稿

@@ -113,8 +113,12 @@ export function createWebStore(
     get(id: string) {
       return records.get(id);
     },
-    async publish(requested: string, attachments: ReadonlyMap<string, string>) {
-      const root = await realpath(workdir);
+    async publish(
+      requested: string,
+      attachments: ReadonlyMap<string, string>,
+      turnWorkdir = workdir,
+    ) {
+      const root = await realpath(turnWorkdir);
       const candidate = path.resolve(root, requested);
       const name = attachments.get(candidate);
       const file = await realpath(candidate);
