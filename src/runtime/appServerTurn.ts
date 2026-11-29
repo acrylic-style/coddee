@@ -27,9 +27,11 @@ export async function* appServerTurn(
   messageHistory?: MessageHistory,
   discordAttachmentDownload?: DiscordAttachmentDownload,
   webEnabled = false,
+  env?: NodeJS.ProcessEnv,
 ): AsyncGenerator<ThreadEvent> {
   const child = spawn(process.execPath, [codexCliPath(), "app-server"], {
     cwd,
+    env,
     windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
   });

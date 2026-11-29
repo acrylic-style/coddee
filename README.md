@@ -71,3 +71,16 @@ Discordの通常のテキスト依頼でCodexの自動レビュー（Approve for
 - Discordで「このレポートをWebでダウンロードできるようにして」と頼むと、Codexが選んだ対象をBotが共有します。リンクは24時間有効で、URLを知っている人はログインなしで取得できます。
 - WebトップでDiscordにログインすると、導入後のBotとの会話と依頼ごとのAI要約を、現在閲覧できるチャンネルごとに確認できます。
 - 履歴と共有コピーはBotの `data/web/` に保存します。期限が切れた共有コピーは自動削除されます。
+
+### GitHub App で push する
+
+GitHub App にリポジトリ権限 `Contents: Read and write` を付け、Bot が操作するリポジトリにだけインストールします。coddee の `.env` に次の 2 項目を設定し、再起動します。
+
+```dotenv
+GITHUB_APP_ID=Iv1.exampleclientid
+GITHUB_APP_PRIVATE_KEY_FILE=/absolute/path/to/github-app.pem
+```
+
+秘密鍵の PEM は Git 管理外に置き、Bot の実行ユーザーが読み取れるようにします。`GITHUB_APP_ID` には Client ID または数値の App ID を設定できます。書き込み可能な Discord テキストの各ターンでは、作業ディレクトリの Git リポジトリの `origin` の push URL から対象を決めます。GitHub API で Installation ID を取得し、そのリポジトリだけに限定したトークンを Codex に渡します。GitHub の push URL が一つに定まらない場合や、対象に App が入っていない場合、ターン内の通常の `gh` と GitHub HTTPS 認証では個人の認証にフォールバックしません。ターン内の `gh` と `github.com` への HTTPS Git 認証に使われます。一般的な GitHub SSH URL はターン内で HTTPS に読み替えます。既存のネットワーク制限と承認設定は引き続き適用されます。
+
+ターン内のコマンドはトークンにアクセスできます。App のインストール先と権限は Bot に任せる範囲に絞ってください。すでにリポジトリに GitHub 用の `http.extraHeader` や認証情報付きリモート URL が設定されている場合は、通常のリモート URL と credential helper を使う設定に戻してください。コミットの作者表示は Git の `user.name` と `user.email` で設定できます。

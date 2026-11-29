@@ -12,6 +12,7 @@ import { serve } from "@hono/node-server";
 import { loadWebConfig } from "./webConfig.js";
 import { createWebStore } from "./webStore.js";
 import { createWebApp } from "./webServer.js";
+import { loadGitHubAppAuth } from "./githubAppAuth.js";
 import { loadConfig } from "./config.js";
 import {
   buildHelpMessage,
@@ -82,6 +83,7 @@ async function main(): Promise<void> {
     executionMode: "write-enabled",
     webEnabled: Boolean(webStore),
     approvalsReviewer: config.codexApprovalsReviewer,
+    githubAppAuth: loadGitHubAppAuth(),
   });
   const persistenceStore = new SessionPersistenceStore(
     "data/session-state.json",

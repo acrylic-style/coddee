@@ -34,6 +34,7 @@ interface RuntimeOptions {
   executionMode?: "unrestricted" | "read-only" | "write-enabled";
   approvalsReviewer?: CodexApprovalsReviewer;
   webEnabled?: boolean;
+  githubAppAuth?: (workdir: string) => Promise<NodeJS.ProcessEnv>;
 }
 
 interface InternalSession {
@@ -120,6 +121,9 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
             messageHistory,
             discordAttachmentDownload,
             this.options.webEnabled,
+            approve
+              ? await this.options.githubAppAuth?.(session.workdir)
+              : undefined,
           )
         : (
             await session.thread.runStreamed(input, {
