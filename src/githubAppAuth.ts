@@ -53,7 +53,10 @@ export function loadGitHubAppAuth() {
         `GitHub App installation lookup failed (HTTP ${installation.status})`,
       );
     }
-    const { id } = (await installation.json()) as { id?: number };
+    const { id, app_slug: slug } = (await installation.json()) as {
+      id?: number;
+      app_slug?: string;
+    };
     if (!id || !Number.isSafeInteger(id) || id < 0) {
       throw new Error(
         "GitHub App installation ID was missing from the response",
@@ -80,7 +83,35 @@ export function loadGitHubAppAuth() {
       throw new Error("GitHub App token was missing from the response");
     }
 
-    return authEnvironment(token);
+    if (!slug || !/^[a-z0-9-]+$/i.test(slug)) {
+      throw new Error(
+        "GitHub App slug was missing from the installation response",
+      );
+    }
+    const name = `${slug}[bot]`;
+    const bot = await fetch(
+      `https://api.github.com/users/${encodeURIComponent(name)}`,
+      {
+        ...options,
+        headers: { ...options.headers, Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!bot.ok) {
+      throw new Error(`GitHub App bot lookup failed (HTTP ${bot.status})`);
+    }
+    const { id: botId } = (await bot.json()) as { id?: number };
+    if (!botId || !Number.isSafeInteger(botId) || botId < 0) {
+      throw new Error("GitHub App bot user ID was missing from the response");
+    }
+    const email = `${botId}+${name}@users.noreply.github.com`;
+    return {
+      ...authEnvironment(token),
+      GIT_AUTHOR_NAME: name,
+      GIT_AUTHOR_EMAIL: email,
+      GIT_COMMITTER_NAME: name,
+      GIT_COMMITTER_EMAIL: email,
+    };
   };
 }
 
