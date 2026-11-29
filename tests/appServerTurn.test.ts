@@ -145,3 +145,61 @@ it.each(["user", "auto_review"] as const)(
     ]);
   },
 );
+
+it("sends additional instructions to the current turn and clears steering on completion", async () => {
+  const stdout = new PassThrough();
+  const emit = (event: object) => {
+    queueMicrotask(() => stdout.write(JSON.stringify(event) + "\n"));
+  };
+  const steerRequest = vi.fn();
+  const stdin = new Writable({
+    write(chunk, _encoding, callback) {
+      const event = JSON.parse(chunk.toString());
+      if (event.method === "initialize") emit({ id: 1, result: {} });
+      if (event.method === "thread/start") {
+        emit({ id: 2, result: { thread: { id: "thread" } } });
+      }
+      if (event.method === "turn/start") {
+        emit({ method: "turn/started", params: { turn: { id: "active" } } });
+      }
+      if (event.method === "turn/steer") {
+        steerRequest(event.params);
+        emit({ id: event.id, result: { turnId: "active" } });
+        emit({
+          method: "turn/completed",
+          params: { turn: { id: "active", status: "completed" } },
+        });
+      }
+      callback();
+    },
+  });
+  spawn.mockReturnValue({ stdout, stdin, on: vi.fn(), kill: vi.fn() });
+  const registerSteering = vi.fn<
+    (steer?: (text: string) => Promise<boolean>) => void
+  >((steer) => {
+    if (steer) void steer("テストも実行して");
+  });
+
+  await Array.fromAsync(
+    appServerTurn(
+      process.cwd(),
+      null,
+      "test",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      registerSteering,
+    ),
+  );
+
+  expect(steerRequest).toHaveBeenCalledExactlyOnceWith({
+    threadId: "thread",
+    expectedTurnId: "active",
+    input: [{ type: "text", text: "テストも実行して" }],
+  });
+  expect(registerSteering).toHaveBeenLastCalledWith(undefined);
+});

@@ -39,6 +39,7 @@ interface RuntimeOptions {
 
 interface InternalSession {
   runtimeSessionId: string;
+  steer?: (text: string) => Promise<boolean>;
   thread: Thread;
   persistedThreadId: string | null;
   workdir: string;
@@ -124,6 +125,9 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
             approve
               ? await this.options.githubAppAuth?.(session.workdir)
               : undefined,
+            (steer) => {
+              session.steer = steer;
+            },
           )
         : (
             await session.thread.runStreamed(input, {
@@ -194,6 +198,10 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
       attachments: extractedImages.attachments,
       omittedAttachmentCount: extractedImages.omittedCount,
     };
+  }
+
+  async steerTurn(sessionId: string, text: string): Promise<boolean> {
+    return this.sessions.get(sessionId)?.steer?.(text) ?? false;
   }
 
   getPersistentThreadId(sessionId: string): string | null {

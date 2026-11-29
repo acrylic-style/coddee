@@ -49,6 +49,7 @@ export function buildHelpMessage(): string {
   return [
     "使い方:",
     "- `@bot <prompt>` で Codex に質問",
+    "- `@bot 割り込み <追加指示>` で進行中の自分の作業に指示を追加（読み取り専用は `@bot read: 割り込み <追加指示>`）",
     "- `@bot status` で状態確認",
     "- `@bot reset` で会話リセット",
     "- `@bot voice join` で議事録を開始し、`@bot voice leave` で終了",

@@ -388,6 +388,33 @@ async function main(): Promise<void> {
     const prompt = readOnly
       ? normalized.replace(/^read:\s*/iu, "")
       : normalized;
+    const selectedSessions = readOnly ? textReadSessions : sessions;
+    const steering = /^割り込み(?:\s+|$)([\s\S]*)$/u.exec(prompt);
+    if (steering) {
+      const text = steering[1].trim();
+      if (!text || hasAttachments) {
+        await message.reply(
+          "割り込みには、追加の指示をテキストで送ってください。",
+        );
+        return;
+      }
+      const accepted = await selectedSessions
+        .steerTurn(sessionKey, message.author.id, text)
+        .catch((error: unknown) => {
+          logger.warn("Codex steering was not acknowledged", {
+            error: String(error),
+          });
+          return null;
+        });
+      await message.reply(
+        accepted === null
+          ? "Codexが追加指示を受け取ったか確認できませんでした。"
+          : accepted
+            ? "進行中のCodexに追加指示を渡しました。"
+            : "このスレッドで割り込める自分の処理が見つかりませんでした。",
+      );
+      return;
+    }
     if (!prompt && !hasAttachments) {
       await message.reply(buildHelpMessage());
       return;
@@ -493,7 +520,6 @@ async function main(): Promise<void> {
         config.reminderTimeZone,
       );
 
-      const selectedSessions = readOnly ? textReadSessions : sessions;
       const { currentWorkdir } = selectedSessions.getOrCreateState(
         sessionKey,
         override?.workdir,
@@ -502,6 +528,7 @@ async function main(): Promise<void> {
         sessionKey,
         {
           messageId: message.id,
+          authorId: message.author.id,
           channelId: message.channelId,
           input: webStore
             ? prependContextToInput(

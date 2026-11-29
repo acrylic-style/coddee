@@ -28,6 +28,9 @@ export async function* appServerTurn(
   discordAttachmentDownload?: DiscordAttachmentDownload,
   webEnabled = false,
   env?: NodeJS.ProcessEnv,
+  registerSteering?: (
+    steer: ((text: string) => Promise<boolean>) | undefined,
+  ) => void,
 ): AsyncGenerator<ThreadEvent> {
   const child = spawn(process.execPath, [codexCliPath(), "app-server"], {
     cwd,
@@ -49,6 +52,14 @@ export async function* appServerTurn(
     child.stdin.write(JSON.stringify(value) + "\n");
   const request = (id: number, method: string, params: object) =>
     send({ id, method, params });
+  let nextRequestId = 4;
+  const steeringRequests = new Map<
+    number,
+    {
+      resolve: (accepted: boolean) => void;
+      reject: (error: Error) => void;
+    }
+  >();
   try {
     request(1, "initialize", {
       clientInfo: { name: "coddee", version: "1.0" },
@@ -176,6 +187,13 @@ export async function* appServerTurn(
         }
         continue;
       }
+      const steering = steeringRequests.get(event.id);
+      if (steering) {
+        steeringRequests.delete(event.id);
+        if (event.error) steering.reject(new Error(event.error.message));
+        else steering.resolve(true);
+        continue;
+      }
       if (event.error) throw new Error(event.error.message);
       if (event.id === 1) {
         send({ method: "initialized" });
@@ -229,6 +247,19 @@ export async function* appServerTurn(
                 ),
         });
       } else if (event.method === "turn/started") {
+        const expectedTurnId = event.params.turn.id;
+        registerSteering?.(
+          (text) =>
+            new Promise<boolean>((resolve, reject) => {
+              const id = nextRequestId++;
+              steeringRequests.set(id, { resolve, reject });
+              request(id, "turn/steer", {
+                threadId,
+                expectedTurnId,
+                input: [{ type: "text", text }],
+              });
+            }),
+        );
         yield { type: "turn.started" };
       } else if (
         event.method === "item/started" ||
@@ -288,6 +319,10 @@ export async function* appServerTurn(
       failure ?? new Error("Codex App Server exited before completing the turn")
     );
   } finally {
+    registerSteering?.(undefined);
+    for (const { reject } of steeringRequests.values()) {
+      reject(new Error("Codex turn ended before steering was acknowledged"));
+    }
     lines.close();
     child.stdin.end();
     child.kill();

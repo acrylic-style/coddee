@@ -18,6 +18,7 @@ export type ProtectedFetch = (url: string) => Promise<string>;
 
 export interface TurnRequest {
   messageId: string;
+  authorId?: string;
   channelId: string;
   input: CodexInput;
   requestedAt: number;
@@ -93,6 +94,7 @@ export interface CodexRuntimeAdapter {
     messageHistory?: MessageHistory,
     discordAttachmentDownload?: DiscordAttachmentDownload,
   ): Promise<CodexTurnResult>;
+  steerTurn?(sessionId: string, text: string): Promise<boolean>;
   getPersistentThreadId(sessionId: string): string | null;
   getStatus(sessionId: string): Promise<CodexStatusResult>;
   closeSession(sessionId: string): Promise<void>;

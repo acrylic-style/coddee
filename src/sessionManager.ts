@@ -10,6 +10,7 @@ import { SessionPersistenceStore } from "./sessionPersistenceStore.js";
 
 export class CodexSessionManager {
   private readonly sessions = new Map<string, SessionState>();
+  private readonly activeAuthors = new Map<string, string>();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly persistedSessions: Record<string, PersistedSessionRecord>;
 
@@ -52,6 +53,18 @@ export class CodexSessionManager {
     return this.enqueueSequential(sessionKey, () =>
       this.runSpecificTurn(state, turn, onProgress),
     );
+  }
+
+  async steerTurn(
+    sessionKey: string,
+    authorId: string,
+    text: string,
+  ): Promise<boolean> {
+    const sessionId = this.sessions.get(sessionKey)?.sessionId;
+    if (!sessionId || this.activeAuthors.get(sessionKey) !== authorId) {
+      return false;
+    }
+    return this.runtime.steerTurn?.(sessionId, text) ?? false;
   }
 
   async resetSession(
@@ -140,6 +153,7 @@ export class CodexSessionManager {
     }
 
     state.busy = true;
+    if (turn.authorId) this.activeAuthors.set(state.sessionKey, turn.authorId);
 
     try {
       let startedFromPersistedThread = false;
@@ -210,6 +224,7 @@ export class CodexSessionManager {
       state.lastUsedAt = Date.now();
       return result;
     } finally {
+      this.activeAuthors.delete(state.sessionKey);
       state.busy = false;
     }
   }
