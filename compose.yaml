@@ -1,0 +1,23 @@
+services:
+  coddee:
+    build:
+      context: .
+    init: true
+    user: "${CODDEE_UID:-1000}:${CODDEE_GID:-1000}"
+    environment:
+      HOME: /home/codex
+    network_mode: host
+    # Allow Codex bubblewrap to create and configure its nested namespaces.
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+    volumes:
+      - /home/codex:/home/codex
+      - ./.env:/app/.env:ro
+      - ./data:/app/data
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "20m"
+        max-file: "5"
