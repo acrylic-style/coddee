@@ -255,8 +255,15 @@ async function main(): Promise<void> {
 
     const fromBot = message.author.bot;
     const noReply = "返信不要";
-    const mentionsBot = message.mentions.users.has(client.user.id);
-    if (!mentionsBot) return;
+    const botUserId = client.user.id;
+    if (!message.mentions.users.has(botUserId)) return;
+
+    const isReplyMention = message.mentions.repliedUser?.id === botUserId;
+    const trimmedContent = message.content.trimStart();
+    const startsWithBotMention =
+      trimmedContent.startsWith(`<@${botUserId}>`) ||
+      trimmedContent.startsWith(`<@!${botUserId}>`);
+    if (!isReplyMention && !startsWithBotMention) return;
 
     if (!config.allowedDiscordUserIds.has(message.author.id)) {
       if (!fromBot) {
@@ -288,7 +295,7 @@ async function main(): Promise<void> {
       message.channelId,
       ...(override ? [override.revision] : []),
     ].join(":");
-    const content = stripBotMention(message.content, client.user.id);
+    const content = stripBotMention(message.content, botUserId);
     const attachments = [...message.attachments.values()];
     const hasAttachments = attachments.length > 0;
 

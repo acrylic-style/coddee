@@ -7,6 +7,7 @@ services:
     environment:
       HOME: /home/codex
     network_mode: host
+    group_add: ["983"]
     # Allow Codex bubblewrap to create and configure its nested namespaces.
     security_opt:
       - seccomp=unconfined
@@ -15,9 +16,11 @@ services:
       - /home/codex:/home/codex
       - ./.env:/app/.env:ro
       - ./data:/app/data
+      - /:/mnt/root
     restart: unless-stopped
     logging:
       driver: local
       options:
         max-size: "20m"
         max-file: "5"
+    command: ["bash", "-c", "chroot /mnt/root && node dist/index.js"]
