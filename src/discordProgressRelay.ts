@@ -1,4 +1,4 @@
-import type { Message, MessageEditOptions } from "discord.js";
+import type { Message } from "discord.js";
 
 const DEFAULT_UPDATE_INTERVAL_MS = 1_500;
 
@@ -48,16 +48,15 @@ export class DiscordProgressRelay {
     }
   }
 
-  async complete(options: string | MessageEditOptions): Promise<boolean> {
+  async stop(): Promise<void> {
     this.stopPendingProgress();
-    if (!this.progressMessage) {
-      return false;
-    }
-
     await this.editChain;
-    const progressMessage = await this.progressMessage;
-    await progressMessage.edit(options);
-    return true;
+    await this.progressMessage?.catch(() => undefined);
+  }
+
+  async deleteMessage(): Promise<void> {
+    const message = await this.progressMessage?.catch(() => undefined);
+    await message?.delete();
   }
 
   private queuePendingEdit(): void {

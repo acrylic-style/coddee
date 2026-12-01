@@ -249,7 +249,7 @@ async function main(): Promise<void> {
   });
 
   client.on("messageCreate", async (message) => {
-    if (message.author.bot || !client.user) {
+    if (!client.user) {
       return;
     }
 
@@ -496,7 +496,10 @@ async function main(): Promise<void> {
 
     const stopTyping = startTypingIndicator(() => message.channel.sendTyping());
     const progressRelay = new DiscordProgressRelay((content) =>
-      message.reply(content),
+      message.reply({
+        content,
+        allowedMentions: { parse: [], repliedUser: false },
+      }),
     );
     let cleanupAttachments: (() => Promise<void>) | null = null;
     const attachmentTool = createDiscordAttachmentTool(message);
@@ -669,21 +672,10 @@ async function main(): Promise<void> {
           .filter(Boolean)
           .join("\n\n") || "Codex から空の応答が返りました。";
       const chunks = splitDiscordMessage(replyBody);
+      await progressRelay.stop();
       for (const [index, chunk] of chunks.entries()) {
         if (index === 0 && files.length) {
-          const replyOptions = {
-            content: chunk,
-            files,
-          };
-          const editedProgress = await progressRelay.complete(replyOptions);
-          if (!editedProgress) {
-            await message.reply(replyOptions);
-          }
-        } else if (index === 0) {
-          const editedProgress = await progressRelay.complete(chunk);
-          if (!editedProgress) {
-            await message.reply(chunk);
-          }
+          await message.reply({ content: chunk, files });
         } else {
           await message.reply(chunk);
         }
@@ -708,10 +700,8 @@ async function main(): Promise<void> {
 
       const errorMessage =
         "Codex の実行中にエラーが発生しました。少し待ってから再試行してください。";
-      const editedProgress = await progressRelay.complete(errorMessage);
-      if (!editedProgress) {
-        await message.reply(errorMessage);
-      }
+      await progressRelay.stop();
+      await message.reply(errorMessage);
     } finally {
       stopTyping();
       await Promise.all([
@@ -723,6 +713,11 @@ async function main(): Promise<void> {
         });
       });
     }
+    await progressRelay.deleteMessage().catch((error: unknown) => {
+      logger.warn("Failed to delete Codex progress message", {
+        error: String(error),
+      });
+    });
   });
 
   await client.login(config.discordBotToken);
