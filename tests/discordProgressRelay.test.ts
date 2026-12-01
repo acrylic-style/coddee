@@ -47,7 +47,10 @@ describe("DiscordProgressRelay", () => {
     await vi.advanceTimersByTimeAsync(1_500);
 
     expect(edit).toHaveBeenCalledOnce();
-    expect(edit).toHaveBeenCalledWith("確認中です…");
+    expect(edit).toHaveBeenCalledWith({
+      content: "確認中です…",
+      allowedMentions: { parse: [], repliedUser: false },
+    });
     vi.useRealTimers();
   });
 });

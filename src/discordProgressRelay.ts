@@ -73,7 +73,10 @@ export class DiscordProgressRelay {
           return;
         }
         const progressMessage = await progressMessagePromise;
-        await progressMessage.edit(text);
+        await progressMessage.edit({
+          content: text,
+          allowedMentions: { parse: [], repliedUser: false },
+        });
         this.lastEditedAt = Date.now();
       })
       .catch(() => undefined);

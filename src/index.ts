@@ -588,7 +588,6 @@ async function main(): Promise<void> {
             : undefined,
         },
         async (progress) => {
-          if (fromBot) return;
           try {
             await progressRelay.publish(progress.text);
           } catch (error) {
@@ -728,6 +727,12 @@ async function main(): Promise<void> {
       });
     } finally {
       stopTyping();
+      await progressRelay.stop();
+      await progressRelay.deleteMessage().catch((error: unknown) => {
+        logger.warn("Failed to delete Codex progress message", {
+          error: String(error),
+        });
+      });
       await Promise.all([
         cleanupAttachments?.(),
         attachmentTool.cleanup(),
@@ -737,11 +742,6 @@ async function main(): Promise<void> {
         });
       });
     }
-    await progressRelay.deleteMessage().catch((error: unknown) => {
-      logger.warn("Failed to delete Codex progress message", {
-        error: String(error),
-      });
-    });
   });
 
   await client.login(config.discordBotToken);
