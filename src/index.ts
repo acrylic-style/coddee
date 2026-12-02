@@ -249,23 +249,43 @@ async function main(): Promise<void> {
   });
 
   client.on("messageCreate", async (message) => {
+    const messageContext = {
+      messageId: message.id,
+      channelId: message.channelId,
+      authorId: message.author.id,
+      fromBot: message.author.bot,
+    };
     if (!client.user || message.author.id === client.user.id) {
+      logger.debug("Discord message ignored", {
+        ...messageContext,
+        reason: client.user ? "self_message" : "client_user_unavailable",
+      });
       return;
     }
 
     const fromBot = message.author.bot;
     const noReply = "返信不要";
     const botUserId = client.user.id;
-    if (!message.mentions.users.has(botUserId)) return;
-
+    const mentionsBot = message.mentions.users.has(botUserId);
     const isReplyMention = message.mentions.repliedUser?.id === botUserId;
     const trimmedContent = message.content.trimStart();
     const startsWithBotMention =
       trimmedContent.startsWith(`<@${botUserId}>`) ||
       trimmedContent.startsWith(`<@!${botUserId}>`);
+    const allowedAuthor = config.allowedDiscordUserIds.has(message.author.id);
+    logger.debug("Discord message routing", {
+      ...messageContext,
+      botUserId,
+      mentionsBot,
+      isReplyMention,
+      startsWithBotMention,
+      allowedAuthor,
+    });
+
+    if (!mentionsBot) return;
     if (!isReplyMention && !startsWithBotMention) return;
 
-    if (!config.allowedDiscordUserIds.has(message.author.id)) {
+    if (!allowedAuthor) {
       if (!fromBot) {
         await message.reply(
           "この Bot の利用は許可ユーザーに限定されています。",
