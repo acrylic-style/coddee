@@ -37,7 +37,7 @@ export class GptLiveSession {
             delegation: { type: "client" },
             audio: {
               format: { type: "audio/pcm", rate: 24_000 },
-              output: { voice: "marin" },
+              output: { voice: "harema" },
             },
             instructions:
               "You are coddee in a shared Discord voice channel. Reply briefly in the user's language. " +
