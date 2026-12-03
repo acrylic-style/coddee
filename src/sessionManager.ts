@@ -2,6 +2,7 @@ import type {
   CodexProgressCallback,
   CodexRuntimeAdapter,
   CodexTurnResult,
+  GoalCommand,
   PersistedSessionRecord,
   SessionState,
   TurnRequest,
@@ -65,6 +66,21 @@ export class CodexSessionManager {
       return false;
     }
     return this.runtime.steerTurn?.(sessionId, text) ?? false;
+  }
+
+  controlActiveGoal(
+    sessionKey: string,
+    authorId: string,
+    command: GoalCommand,
+  ) {
+    const sessionId = this.sessions.get(sessionKey)?.sessionId;
+    const owner = this.activeAuthors.get(sessionKey);
+    if (!sessionId || !owner) return;
+    if (command.action !== "status" && owner !== authorId)
+      return Promise.resolve(
+        "進行中の Goal を操作できるのは、開始したユーザーです。",
+      );
+    return this.runtime.controlGoal?.(sessionId, command);
   }
 
   async resetSession(
@@ -176,10 +192,13 @@ export class CodexSessionManager {
           turn.protectedFetch,
           turn.messageHistory,
           turn.discordAttachmentDownload,
+          turn.goal,
+          turn.goal ? (id) => this.persistThread(state, id) : undefined,
         );
       } catch (error) {
         if (
           !startedFromPersistedThread ||
+          turn.goal ||
           turn.approve ||
           turn.protectedFetch
         ) {
@@ -207,25 +226,26 @@ export class CodexSessionManager {
         );
       }
 
-      const persistedThreadId = this.runtime.getPersistentThreadId(
-        state.sessionId,
-      );
-      if (persistedThreadId) {
-        state.persistedThreadId = persistedThreadId;
-        this.persistedSessions[state.sessionKey] = {
-          threadId: persistedThreadId,
-          workdir: state.currentWorkdir,
-          lastUsedAt: Date.now(),
-        };
-        await this.persistenceStore.saveAll(this.persistedSessions);
-      }
-
-      state.pendingTurns.splice(queueIndex, 1);
-      state.lastUsedAt = Date.now();
       return result;
     } finally {
       this.activeAuthors.delete(state.sessionKey);
+      state.pendingTurns.splice(state.pendingTurns.indexOf(turn), 1);
+      state.lastUsedAt = Date.now();
       state.busy = false;
+      const persistedThreadId =
+        state.sessionId && this.runtime.getPersistentThreadId(state.sessionId);
+      if (persistedThreadId) {
+        await this.persistThread(state, persistedThreadId);
+      }
     }
+  }
+  private async persistThread(state: SessionState, threadId: string) {
+    state.persistedThreadId = threadId;
+    this.persistedSessions[state.sessionKey] = {
+      threadId,
+      workdir: state.currentWorkdir,
+      lastUsedAt: Date.now(),
+    };
+    await this.persistenceStore.saveAll(this.persistedSessions);
   }
 }

@@ -18,6 +18,8 @@ import type {
   CodexTurnResult,
   ProgressSummarizer,
   SafeProgressEvent,
+  GoalCommand,
+  GoalControl,
 } from "../types.js";
 import {
   REMINDER_OUTPUT_SCHEMA,
@@ -43,6 +45,7 @@ interface InternalSession {
   thread: Thread;
   persistedThreadId: string | null;
   workdir: string;
+  controlGoal?: GoalControl;
 }
 
 export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
@@ -108,10 +111,17 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
     protectedFetch?: ProtectedFetch,
     messageHistory?: MessageHistory,
     discordAttachmentDownload?: DiscordAttachmentDownload,
+    goal?: GoalCommand,
+    onThreadStarted?: (threadId: string) => Promise<void>,
   ): Promise<CodexTurnResult> {
     const session = this.getSession(sessionId);
+    let goalStatus = "";
     const events =
-      approve || protectedFetch || messageHistory || discordAttachmentDownload
+      goal ||
+      approve ||
+      protectedFetch ||
+      messageHistory ||
+      discordAttachmentDownload
         ? appServerTurn(
             session.workdir,
             session.persistedThreadId,
@@ -127,6 +137,15 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
               : undefined,
             (steer) => {
               session.steer = steer;
+            },
+            goal && {
+              command: goal,
+              onStatus: (status) => {
+                goalStatus = status;
+              },
+              registerControl: (control) => {
+                session.controlGoal = control;
+              },
             },
           )
         : (
@@ -151,6 +170,7 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
       for await (const event of events) {
         if (event.type === "thread.started") {
           session.persistedThreadId = event.thread_id;
+          await onThreadStarted?.(event.thread_id);
         }
         if (event.type === "turn.failed") {
           throw new Error(event.error.message);
@@ -175,6 +195,8 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
     }
 
     session.persistedThreadId = session.thread.id ?? session.persistedThreadId;
+    if (goal)
+      return { text: [goalStatus, finalResponse].filter(Boolean).join("\n\n") };
     const parsed = JSON.parse(finalResponse) as {
       reply: string;
       reminderActions: CodexTurnResult["reminderActions"];
@@ -198,6 +220,10 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
       attachments: extractedImages.attachments,
       omittedAttachmentCount: extractedImages.omittedCount,
     };
+  }
+
+  controlGoal(sessionId: string, command: GoalCommand) {
+    return this.sessions.get(sessionId)?.controlGoal?.(command);
   }
 
   async steerTurn(sessionId: string, text: string): Promise<boolean> {

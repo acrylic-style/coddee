@@ -203,3 +203,85 @@ it("sends additional instructions to the current turn and clears steering on com
   });
   expect(registerSteering).toHaveBeenLastCalledWith(undefined);
 });
+
+it("waits for native Goal continuation and reports the final state", async () => {
+  const stdout = new PassThrough();
+  const objective = "実装してテストを通す";
+  const emit = (event: object) => {
+    queueMicrotask(() => stdout.write(JSON.stringify(event) + "\n"));
+  };
+  const finishTurn = (id: string) => {
+    emit({ method: "turn/started", params: { turn: { id } } });
+    emit({
+      method: "turn/completed",
+      params: { turn: { id, status: "completed" } },
+    });
+  };
+  const requests: object[] = [];
+  const stdin = new Writable({
+    write(chunk, _encoding, callback) {
+      const event = JSON.parse(chunk.toString());
+      requests.push(event);
+      if (event.method === "initialize") emit({ id: event.id, result: {} });
+      if (event.method === "thread/start") {
+        emit({ id: event.id, result: { thread: { id: "thread" } } });
+      }
+      if (event.method === "thread/goal/set") {
+        emit({
+          id: event.id,
+          result: { goal: { status: "active", objective } },
+        });
+        finishTurn("first");
+        finishTurn("second");
+      }
+      if (event.method === "thread/goal/get") {
+        emit({
+          id: event.id,
+          result: { goal: { status: "complete", objective } },
+        });
+      }
+      callback();
+    },
+  });
+  const kill = vi.fn();
+  spawn.mockReturnValue({ stdout, stdin, on: vi.fn(), kill });
+  const onStatus = vi.fn();
+  const events = await Array.fromAsync(
+    appServerTurn(
+      process.cwd(),
+      null,
+      "",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      {
+        command: { action: "start", objective },
+        onStatus,
+        registerControl: vi.fn(),
+      },
+    ),
+  );
+
+  expect(requests).toContainEqual(
+    expect.objectContaining({
+      method: "thread/goal/set",
+      params: {
+        threadId: "thread",
+        objective,
+        status: "active",
+        origin: "user",
+      },
+    }),
+  );
+  expect(requests).not.toContainEqual(
+    expect.objectContaining({ method: "turn/start" }),
+  );
+  expect(events.filter(({ type }) => type === "turn.started")).toHaveLength(2);
+  expect(onStatus).toHaveBeenLastCalledWith(`Goal (complete)\n${objective}`);
+  expect(kill).toHaveBeenCalledOnce();
+});

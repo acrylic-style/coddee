@@ -21,7 +21,9 @@ export const MESSAGE_HISTORY_TOOL = {
   },
 };
 
-export function createMessageHistory(message: Message): MessageHistory {
+export function createMessageHistory(
+  message: Pick<Message, "id" | "channel">,
+): MessageHistory {
   return async (args) => {
     const { count, offset } = (args ?? {}) as Record<string, unknown>;
     if (

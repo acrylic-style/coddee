@@ -16,12 +16,19 @@ export type DiscordAttachmentDownload = (args: unknown) => Promise<string>;
 
 export type ProtectedFetch = (url: string) => Promise<string>;
 
+export type GoalCommand =
+  | { action: "start"; objective: string }
+  | { action: "status" | "pause" | "resume" | "clear" };
+
+export type GoalControl = (command: GoalCommand) => Promise<string>;
+
 export interface TurnRequest {
   messageId: string;
   authorId?: string;
   channelId: string;
   input: CodexInput;
   requestedAt: number;
+  goal?: GoalCommand;
   approve?: CodexApproval;
   protectedFetch?: ProtectedFetch;
   messageHistory?: MessageHistory;
@@ -93,7 +100,13 @@ export interface CodexRuntimeAdapter {
     protectedFetch?: ProtectedFetch,
     messageHistory?: MessageHistory,
     discordAttachmentDownload?: DiscordAttachmentDownload,
+    goal?: GoalCommand,
+    onThreadStarted?: (threadId: string) => Promise<void>,
   ): Promise<CodexTurnResult>;
+  controlGoal?(
+    sessionId: string,
+    command: GoalCommand,
+  ): Promise<string> | undefined;
   steerTurn?(sessionId: string, text: string): Promise<boolean>;
   getPersistentThreadId(sessionId: string): string | null;
   getStatus(sessionId: string): Promise<CodexStatusResult>;

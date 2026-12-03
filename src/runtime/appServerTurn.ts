@@ -8,6 +8,8 @@ import type {
   ProtectedFetch,
   MessageHistory,
   DiscordAttachmentDownload,
+  GoalCommand,
+  GoalControl,
 } from "../types.js";
 import {
   REMINDER_OUTPUT_SCHEMA,
@@ -16,6 +18,50 @@ import {
 import { MESSAGE_HISTORY_TOOL } from "../recentMessageContext.js";
 import { DISCORD_ATTACHMENT_TOOL } from "../discordAttachmentTool.js";
 import { codexCliPath } from "./codexCliPath.js";
+
+interface GoalRun {
+  command: GoalCommand;
+  onStatus: (status: string) => void;
+  registerControl: (control?: GoalControl) => void;
+}
+
+function goalRequest(threadId: string, command: GoalCommand): [string, object] {
+  switch (command.action) {
+    case "status":
+      return ["thread/goal/get", { threadId }];
+    case "clear":
+      return ["thread/goal/clear", { threadId, origin: "user" }];
+    case "pause":
+      return [
+        "thread/goal/set",
+        { threadId, status: "paused", origin: "user" },
+      ];
+    case "resume":
+      return [
+        "thread/goal/set",
+        { threadId, status: "active", origin: "user" },
+      ];
+    case "start":
+      return [
+        "thread/goal/set",
+        {
+          threadId,
+          objective: command.objective,
+          status: "active",
+          origin: "user",
+        },
+      ];
+  }
+}
+
+function describeGoal(result: {
+  cleared?: boolean;
+  goal?: { status: string; objective: string } | null;
+}): string {
+  if (result.cleared) return "Goal を解除しました。";
+  if (!result.goal) return "このスレッドに Goal はありません。";
+  return `Goal (${result.goal.status})\n${result.goal.objective}`;
+}
 
 export async function* appServerTurn(
   cwd: string,
@@ -31,8 +77,11 @@ export async function* appServerTurn(
   registerSteering?: (
     steer: ((text: string) => Promise<boolean>) | undefined,
   ) => void,
+  goalRun?: GoalRun,
 ): AsyncGenerator<ThreadEvent> {
-  const child = spawn(process.execPath, [codexCliPath(), "app-server"], {
+  const args = [codexCliPath(), "app-server"];
+  if (goalRun) args.push("--enable", "goals");
+  const child = spawn(process.execPath, args, {
     cwd,
     env,
     windowsHide: true,
@@ -52,7 +101,31 @@ export async function* appServerTurn(
     child.stdin.write(JSON.stringify(value) + "\n");
   const request = (id: number, method: string, params: object) =>
     send({ id, method, params });
-  let nextRequestId = 4;
+  let nextRequestId = 5;
+  let goalRunning = false;
+  let goalAcknowledged = false;
+  let activeTurn = false;
+  let goalIdleTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleStatusRequest: number | undefined;
+  let goalTurnFailed = false;
+  const goalRequests = new Map<
+    number,
+    {
+      resolve: (status: string) => void;
+      reject: (error: Error) => void;
+    }
+  >();
+  const sendGoal = (id: number, command: GoalCommand) =>
+    request(id, ...goalRequest(threadId!, command));
+  const checkGoalWhenIdle = () => {
+    clearTimeout(goalIdleTimer);
+    if (!goalAcknowledged || activeTurn || !goalRunning) return;
+    // Give native continuation a chance to start before closing the server.
+    goalIdleTimer = setTimeout(() => {
+      idleStatusRequest = nextRequestId++;
+      sendGoal(idleStatusRequest, { action: "status" });
+    }, 2000);
+  };
   const steeringRequests = new Map<
     number,
     {
@@ -194,9 +267,64 @@ export async function* appServerTurn(
         else steering.resolve(true);
         continue;
       }
+      const control = goalRequests.get(event.id);
+      if (control) {
+        goalRequests.delete(event.id);
+        if (event.error) control.reject(new Error(event.error.message));
+        else control.resolve(describeGoal(event.result));
+        continue;
+      }
       if (event.error) throw new Error(event.error.message);
+      if (
+        goalRun &&
+        idleStatusRequest !== undefined &&
+        event.id === idleStatusRequest
+      ) {
+        const status = describeGoal(event.result);
+        const note = goalTurnFailed
+          ? "Codex の実行中にエラーが発生しました。"
+          : event.result.goal?.status === "active"
+            ? "自動継続が待機状態です。再開するには `/goal resume` を送ってください。"
+            : "";
+        goalRun.onStatus([status, note].filter(Boolean).join("\n"));
+
+        return;
+      }
+      if (goalRun && event.id === 3) {
+        goalRun.onStatus(describeGoal(event.result));
+        if (!goalRunning) return;
+        goalAcknowledged = true;
+        goalRun.registerControl((command) => {
+          if (command.action === "start" || command.action === "resume") {
+            return Promise.resolve("Goal は実行中です。");
+          }
+          return new Promise((resolve, reject) => {
+            const id = nextRequestId++;
+            goalRequests.set(id, { resolve, reject });
+            sendGoal(id, command);
+          });
+        });
+        checkGoalWhenIdle();
+        continue;
+      }
       if (event.id === 1) {
         send({ method: "initialized" });
+        if (goalRun) {
+          goalRunning =
+            goalRun.command.action === "start" ||
+            goalRun.command.action === "resume";
+          if (
+            !goalRunning ||
+            (goalRun.command.action === "resume" && !threadId)
+          ) {
+            if (!threadId) {
+              goalRun.onStatus("このスレッドに Goal はありません。");
+              return;
+            }
+            sendGoal(3, goalRun.command);
+            continue;
+          }
+        }
         request(2, threadId ? "thread/resume" : "thread/start", {
           ...(threadId ? { threadId } : {}),
           cwd,
@@ -234,6 +362,10 @@ export async function* appServerTurn(
       } else if (event.id === 2) {
         threadId = event.result.thread.id;
         yield { type: "thread.started", thread_id: event.result.thread.id };
+        if (goalRun) {
+          sendGoal(3, goalRun.command);
+          continue;
+        }
         request(3, "turn/start", {
           threadId,
           outputSchema: webEnabled ? WEB_OUTPUT_SCHEMA : REMINDER_OUTPUT_SCHEMA,
@@ -247,6 +379,9 @@ export async function* appServerTurn(
                 ),
         });
       } else if (event.method === "turn/started") {
+        activeTurn = true;
+        idleStatusRequest = undefined;
+        clearTimeout(goalIdleTimer);
         const expectedTurnId = event.params.turn.id;
         registerSteering?.(
           (text) =>
@@ -310,15 +445,26 @@ export async function* appServerTurn(
           };
       } else if (event.method === "turn/completed") {
         const turn = event.params.turn;
-        if (turn.status !== "completed")
-          throw new Error(turn.error?.message ?? `Codex turn ${turn.status}`);
-        return;
+        if (!goalRun) {
+          if (turn.status !== "completed")
+            throw new Error(turn.error?.message ?? `Codex turn ${turn.status}`);
+          return;
+        }
+        goalTurnFailed = turn.status === "failed";
+        activeTurn = false;
+        registerSteering?.(undefined);
+        checkGoalWhenIdle();
       }
     }
     throw (
       failure ?? new Error("Codex App Server exited before completing the turn")
     );
   } finally {
+    clearTimeout(goalIdleTimer);
+    goalRun?.registerControl();
+    for (const { reject } of goalRequests.values()) {
+      reject(new Error("Codex stopped before acknowledging the Goal command"));
+    }
     registerSteering?.(undefined);
     for (const { reject } of steeringRequests.values()) {
       reject(new Error("Codex turn ended before steering was acknowledged"));

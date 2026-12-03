@@ -5,8 +5,11 @@ import {
   Client,
   GatewayIntentBits,
   MessageFlags,
+  PermissionFlagsBits,
   SlashCommandBuilder,
   Partials,
+  type Message,
+  type MessageCreateOptions,
 } from "discord.js";
 import { createCodexInput } from "./attachmentUtils.js";
 import { createDiscordAttachmentTool } from "./discordAttachmentTool.js";
@@ -41,6 +44,7 @@ import { ReminderStore } from "./reminderStore.js";
 import { DiscordVoiceController } from "./voice/discordVoiceController.js";
 import { attachReplyFiles } from "./replyFiles.js";
 import { createCloudflareAccessFetch } from "./cloudflareAccessFetch.js";
+import type { GoalCommand } from "./types.js";
 import { ConversationMemory } from "./conversationMemory.js";
 
 function startTypingIndicator(sendTyping: () => Promise<unknown>): () => void {
@@ -151,10 +155,91 @@ async function main(): Promise<void> {
       })
     : null;
 
+  // Dynamic tools are registered at thread creation.
+  const discordSessionKey = (channelId: string, revision?: string) =>
+    [
+      "message-history-attachments",
+      ...(protectedFetchEnabled ? ["protected-fetch"] : []),
+      channelId,
+      ...(revision ? [revision] : []),
+    ].join(":");
+
+  const createApproval =
+    (
+      authorId: string,
+      send: (options: MessageCreateOptions) => Promise<Message>,
+    ) =>
+    async (operation: string): Promise<boolean> => {
+      try {
+        const heading = "Codexがサンドボックス外の操作の承認を求めています。";
+        const content = heading + "\n" + operation;
+        const approval = await send({
+          ...(content.length <= 2_000
+            ? { content }
+            : {
+                content:
+                  heading + "\n操作の詳細は添付ファイルをご確認ください。",
+                files: [
+                  { attachment: Buffer.from(operation), name: "approval.txt" },
+                ],
+              }),
+          allowedMentions: { parse: [] },
+          components: [
+            new ActionRowBuilder<ButtonBuilder>().addComponents(
+              new ButtonBuilder()
+                .setCustomId("text-codex-approve")
+                .setLabel("承認")
+                .setStyle(ButtonStyle.Success),
+              new ButtonBuilder()
+                .setCustomId("text-codex-deny")
+                .setLabel("却下")
+                .setStyle(ButtonStyle.Secondary),
+            ),
+          ],
+        });
+        const decision = await approval
+          .awaitMessageComponent({
+            time: 120_000,
+            filter: (interaction) =>
+              interaction.isButton() &&
+              interaction.user.id === authorId &&
+              ["text-codex-approve", "text-codex-deny"].includes(
+                interaction.customId,
+              ),
+          })
+          .catch(() => null);
+        const approved = decision?.customId === "text-codex-approve";
+        if (decision) {
+          await decision.update({
+            content: approved ? "承認されました。" : "却下されました。",
+            components: [],
+          });
+          if (approved) {
+            setTimeout(() => {
+              void approval.delete().catch((error: unknown) => {
+                logger.warn("Failed to delete Codex approval message", {
+                  error: String(error),
+                });
+              });
+            }, 30_000).unref();
+          }
+        } else {
+          await approval.edit({
+            content: "承認の期限が切れました。",
+            components: [],
+          });
+        }
+        return approved;
+      } catch (error) {
+        logger.error("Text Codex approval failed", { error: String(error) });
+        return false;
+      }
+    };
+
   client.on("interactionCreate", async (interaction) => {
     if (
       !interaction.isChatInputCommand() ||
-      interaction.commandName !== "workdir"
+      !["workdir", "goal"].includes(interaction.commandName)
     )
       return;
     if (!config.allowedDiscordUserIds.has(interaction.user.id)) {
@@ -165,6 +250,161 @@ async function main(): Promise<void> {
       return;
     }
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (interaction.commandName === "goal") {
+      const subcommand = interaction.options.getSubcommand();
+      const objective =
+        interaction.options.getString("objective")?.trim() ?? "";
+      const goal: GoalCommand =
+        subcommand === "start"
+          ? { action: "start", objective }
+          : subcommand === "pause" ||
+              subcommand === "resume" ||
+              subcommand === "clear"
+            ? { action: subcommand }
+            : { action: "status" };
+      const channel = interaction.channel;
+      if (!channel?.isSendable() || (goal.action === "start" && !objective)) {
+        await interaction.editReply(
+          "送信可能なチャンネルで、空欄以外の完了条件を指定してください。",
+        );
+        return;
+      }
+      const authorId = interaction.user.id;
+      const channelId = interaction.channelId;
+      const running = goal.action === "start" || goal.action === "resume";
+      const progress = new DiscordProgressRelay((content) =>
+        channel.send({ content, allowedMentions: { parse: [] } }),
+      );
+      const attachmentTool = createDiscordAttachmentTool(interaction);
+      let acknowledged = false;
+      try {
+        const override = await channelWorkdirs.get(channelId);
+        const sessionKey = discordSessionKey(channelId, override?.revision);
+        sessions.getOrCreateState(sessionKey, override?.workdir);
+        const active = sessions.controlActiveGoal(sessionKey, authorId, goal);
+        if (active) {
+          const [content, ...rest] = splitDiscordMessage(await active);
+          await interaction.editReply({
+            content,
+            allowedMentions: { parse: [] },
+          });
+          for (const chunk of rest) {
+            await interaction.followUp({
+              content: chunk,
+              flags: MessageFlags.Ephemeral,
+              allowedMentions: { parse: [] },
+            });
+          }
+          return;
+        }
+        if (running) {
+          await interaction.editReply(
+            "Goal の依頼を受け付けました。進捗と結果はこのチャンネルに投稿します。",
+          );
+          acknowledged = true;
+        }
+        const getHistory = createMessageHistory({
+          id: interaction.id,
+          channel,
+        });
+        const result = await sessions.enqueueTurn(
+          sessionKey,
+          {
+            goal,
+            input: "",
+            messageId: interaction.id,
+            authorId,
+            channelId,
+            requestedAt: interaction.createdTimestamp,
+            approve: createApproval(authorId, (options) =>
+              channel.send(options),
+            ),
+            messageHistory: (args) => {
+              if (
+                interaction.inGuild() &&
+                !interaction.memberPermissions?.has([
+                  PermissionFlagsBits.ViewChannel,
+                  PermissionFlagsBits.ReadMessageHistory,
+                ])
+              ) {
+                throw new RangeError(
+                  "このチャンネルのメッセージ履歴を読む権限がありません。",
+                );
+              }
+              return getHistory(args);
+            },
+            discordAttachmentDownload: attachmentTool.call,
+            protectedFetch: protectedFetchEnabled
+              ? async (url) => {
+                  const requestedUrls =
+                    objective.match(/https:\/\/[^\s<>`"']+/gu) ?? [];
+                  if (
+                    !requestedUrls.some(
+                      (value) =>
+                        value === url ||
+                        value.replace(/[)\]、。,.]+$/u, "") === url,
+                    )
+                  ) {
+                    throw new Error("完了条件にあるURLを指定してください。");
+                  }
+                  const body = await accessFetch(url);
+                  await interaction.user.send({
+                    files: [
+                      {
+                        attachment: Buffer.from(body || "応答本文は空でした。"),
+                        name: "page.md",
+                      },
+                    ],
+                  });
+                  return body;
+                }
+              : undefined,
+          },
+          async ({ text }) => {
+            await progress.publish(text).catch((error: unknown) =>
+              logger.warn("Failed to relay Goal progress", {
+                channelId,
+                error: String(error),
+              }),
+            );
+          },
+        );
+        const chunks = splitDiscordMessage(result.text);
+        if (!acknowledged) {
+          const content = chunks.shift();
+          await interaction.editReply({
+            content,
+            allowedMentions: { parse: [] },
+          });
+        }
+        for (const content of chunks) {
+          if (acknowledged)
+            await channel.send({ content, allowedMentions: { parse: [] } });
+          else
+            await interaction.followUp({
+              content,
+              flags: MessageFlags.Ephemeral,
+              allowedMentions: { parse: [] },
+            });
+        }
+      } catch (error) {
+        logger.error("Discord Goal command failed", {
+          channelId,
+          authorId,
+          error: String(error),
+        });
+        const content = "Goal の処理中にエラーが発生しました。";
+        if (acknowledged) await channel.send(content);
+        else await interaction.editReply(content);
+      } finally {
+        await progress.stop();
+        await Promise.allSettled([
+          progress.deleteMessage(),
+          attachmentTool.cleanup(),
+        ]);
+      }
+      return;
+    }
     try {
       const requested = interaction.options.getString("path", true).trim();
       if (!requested) throw new Error("Empty workdir");
@@ -198,6 +438,39 @@ async function main(): Promise<void> {
       )
       .catch((error: unknown) =>
         logger.error("Failed to register /workdir", { error: String(error) }),
+      );
+
+    void client.application?.commands
+      .create(
+        new SlashCommandBuilder()
+          .setName("goal")
+          .setDescription("このチャンネルの Codex Goal を操作")
+          .addSubcommand((command) =>
+            command
+              .setName("start")
+              .setDescription("完了条件を指定して開始")
+              .addStringOption((option) =>
+                option
+                  .setName("objective")
+                  .setDescription("実現したい結果と確認方法")
+                  .setRequired(true),
+              ),
+          )
+          .addSubcommand((command) =>
+            command.setName("status").setDescription("現在の Goal を確認"),
+          )
+          .addSubcommand((command) =>
+            command.setName("pause").setDescription("自動継続を一時停止"),
+          )
+          .addSubcommand((command) =>
+            command.setName("resume").setDescription("Goal を再開"),
+          )
+          .addSubcommand((command) =>
+            command.setName("clear").setDescription("Goal を解除"),
+          ),
+      )
+      .catch((error: unknown) =>
+        logger.error("Failed to register /goal", { error: String(error) }),
       );
 
     logger.info("Discord bot ready", {
@@ -265,6 +538,7 @@ async function main(): Promise<void> {
 
     const fromBot = message.author.bot;
     const noReply = "返信不要";
+    const noReplyPrefix = `${noReply}:`;
     const botUserId = client.user.id;
     const mentionsBot = message.mentions.users.has(botUserId);
     const isReplyMention = message.mentions.repliedUser?.id === botUserId;
@@ -308,13 +582,7 @@ async function main(): Promise<void> {
       );
       return;
     }
-    // Dynamic tools are registered at thread creation.
-    const sessionKey = [
-      "message-history-attachments",
-      ...(protectedFetchEnabled ? ["protected-fetch"] : []),
-      message.channelId,
-      ...(override ? [override.revision] : []),
-    ].join(":");
+    const sessionKey = discordSessionKey(message.channelId, override?.revision);
     const content = stripBotMention(message.content, botUserId);
     const attachments = [...message.attachments.values()];
     const hasAttachments = attachments.length > 0;
@@ -448,76 +716,50 @@ async function main(): Promise<void> {
       );
       return;
     }
+    const goalMatch = /^\/goal(?:\s+([\s\S]*))?$/iu.exec(prompt);
+    const goalArgument = goalMatch?.[1]?.trim() ?? "";
+    const goal: GoalCommand | undefined = goalMatch
+      ? goalArgument === "" || goalArgument === "status"
+        ? { action: "status" as const }
+        : goalArgument === "pause" ||
+            goalArgument === "resume" ||
+            goalArgument === "clear"
+          ? { action: goalArgument }
+          : { action: "start" as const, objective: goalArgument }
+      : undefined;
+    if (goal && (fromBot || readOnly || hasAttachments)) {
+      if (!fromBot)
+        await message.reply(
+          "Goal は通常モードのテキスト指示で操作してください。",
+        );
+      return;
+    }
+    if (goal) {
+      const control = selectedSessions.controlActiveGoal(
+        sessionKey,
+        message.author.id,
+        goal,
+      );
+      if (control) {
+        const status = await control.catch(
+          () => "Goal の操作結果を確認できませんでした。",
+        );
+        for (const content of splitDiscordMessage(status)) {
+          await message.reply({
+            content,
+            allowedMentions: { parse: [], repliedUser: false },
+          });
+        }
+        return;
+      }
+    }
     if (!prompt && !hasAttachments) {
       await message.reply(buildHelpMessage());
       return;
     }
-    const approve = async (operation: string): Promise<boolean> => {
-      try {
-        const heading = "Codexがサンドボックス外の操作の承認を求めています。";
-        const content = heading + "\n" + operation;
-        const approval = await message.reply({
-          ...(content.length <= 2_000
-            ? { content }
-            : {
-                content:
-                  heading + "\n操作の詳細は添付ファイルをご確認ください。",
-                files: [
-                  { attachment: Buffer.from(operation), name: "approval.txt" },
-                ],
-              }),
-          allowedMentions: { parse: [] },
-          components: [
-            new ActionRowBuilder<ButtonBuilder>().addComponents(
-              new ButtonBuilder()
-                .setCustomId("text-codex-approve")
-                .setLabel("承認")
-                .setStyle(ButtonStyle.Success),
-              new ButtonBuilder()
-                .setCustomId("text-codex-deny")
-                .setLabel("却下")
-                .setStyle(ButtonStyle.Secondary),
-            ),
-          ],
-        });
-        const decision = await approval
-          .awaitMessageComponent({
-            time: 120_000,
-            filter: (interaction) =>
-              interaction.isButton() &&
-              interaction.user.id === message.author.id &&
-              ["text-codex-approve", "text-codex-deny"].includes(
-                interaction.customId,
-              ),
-          })
-          .catch(() => null);
-        const approved = decision?.customId === "text-codex-approve";
-        if (decision) {
-          await decision.update({
-            content: approved ? "承認されました。" : "却下されました。",
-            components: [],
-          });
-          if (approved) {
-            setTimeout(() => {
-              void approval.delete().catch((error: unknown) => {
-                logger.warn("Failed to delete Codex approval message", {
-                  error: String(error),
-                });
-              });
-            }, 30_000).unref();
-          }
-        } else {
-          await approval.edit({
-            content: "承認の期限が切れました。",
-            components: [],
-          });
-        }
-        return approved;
-      } catch (error) {
-        logger.error("Text Codex approval failed", { error: String(error) });
-        return false;
-      }
-    };
+    const approve = createApproval(message.author.id, (options) =>
+      message.reply(options),
+    );
 
     const startedAt = Date.now();
     logger.info("Starting Codex turn", {
@@ -547,7 +789,7 @@ async function main(): Promise<void> {
           ...(fromBot
             ? [
                 "今回の送信元は Discord Bot です。依頼本文と会話履歴から、返答が会話を前に進めるかを判断してください。",
-                `お礼・了解・完了の通知、既出の内容の繰り返し、すでに解決した話題など、返答が不要なら、ツールを実行せず reply に「${noReply}」の4文字だけを入れて終了してください。未回答の質問や対応が必要な依頼には通常どおり返信してください。`,
+                `今回の投稿がお礼・了解などで、新たに対応することがない場合に限り、ツールを実行せず reply を「${noReplyPrefix} 理由」の形式にしてください。理由には、今回の投稿と会話履歴のどの事実から対応不要と判断したかを一文で書いてください。未回答の質問、未完了作業の再開依頼、実装・検証などの具体的な依頼には通常どおり返信してください。以前に触れられた作業でも、未完了なら既出という理由で省略しないでください。`,
               ]
             : []),
           recentContext,
@@ -582,6 +824,7 @@ async function main(): Promise<void> {
               )
             : inputWithReminders,
           requestedAt: startedAt,
+          goal,
           approve: readOnly ? undefined : approve,
           messageHistory: createMessageHistory(message),
           discordAttachmentDownload: attachmentTool.call,
@@ -628,10 +871,25 @@ async function main(): Promise<void> {
         },
       );
 
-      if (fromBot && result.text.trim() === noReply) {
+      if (goal) {
+        for (const content of splitDiscordMessage(result.text)) {
+          await message.reply({
+            content,
+            allowedMentions: { parse: [], repliedUser: false },
+          });
+        }
+        return;
+      }
+
+      const replyText = result.text.trim();
+      if (
+        fromBot &&
+        (replyText === noReply || replyText.startsWith(noReplyPrefix))
+      ) {
         logger.info("Skipped reply to Discord bot", {
           channelId: message.channelId,
           messageId: message.id,
+          reason: replyText.slice(noReplyPrefix.length).trim() || null,
         });
         return;
       }

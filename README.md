@@ -16,6 +16,9 @@ Discordの通常のテキスト依頼でCodexの自動レビュー（Approve for
 
 - `@bot <prompt>`: Codex に会話を送る
 - `@bot status`: セッション状態を確認
+- `/goal start objective:<完了条件>`: このチャンネルやスレッドの Codex に Goal を設定して開始
+- `/goal status`: 現在の Goal を確認
+- `/goal pause` / `/goal resume` / `/goal clear`: 一時停止・再開・解除
 - `/workdir path:<ディレクトリ>` で、そのチャンネルまたはスレッドの作業ディレクトリを変更。許可ユーザーのみ実行でき、変更後の依頼から新しいCodexセッションを使います。設定は再起動後も保持されます。相対パスは `CODEX_WORKDIR_ROOT` を基準とし、絶対パスも同じルート内に限定されます。ルートの既定値は `CODEX_WORKDIR` です。
 - `@bot reset`: セッションを破棄
 - `@bot voice join`: 参加中のVCで議事録を開始
@@ -25,6 +28,10 @@ Discordの通常のテキスト依頼でCodexの自動レビュー（Approve for
   - 例: `@bot このチャンネルのリマインドを一覧にして`
   - 例: `@bot 朝会のリマインドを10時に変更して`
   - 例: `@bot 朝会のリマインドを削除して`
+
+例: `/goal start objective:f1c-admin-rbac.plan.md の残項目を実装し、両リポジトリのテストを通して、変更点と検証結果を報告してください。`
+
+Goal は Codex スレッドに保存されます。実行中は Discord に進捗が届き、一時停止は現在のターンが終わった後の自動継続を止めます。Bot の停止などで作業が中断したら、同じスレッドで `/goal resume` を送ってください。
 
 ## Notes
 

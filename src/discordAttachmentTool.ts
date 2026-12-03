@@ -1,7 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PermissionFlagsBits, type Message } from "discord.js";
+import {
+  PermissionFlagsBits,
+  type Message,
+  type ChatInputCommandInteraction,
+} from "discord.js";
 import { downloadAttachment } from "./attachmentUtils.js";
 
 const MAX_CALLS = 30;
@@ -22,7 +26,9 @@ export const DISCORD_ATTACHMENT_TOOL = {
   },
 };
 
-export function createDiscordAttachmentTool(message: Message) {
+export function createDiscordAttachmentTool(
+  message: Message | ChatInputCommandInteraction,
+) {
   let directory: string | undefined;
   let calls = 0;
   const downloaded = new Map<string, string>();
@@ -45,21 +51,28 @@ export function createDiscordAttachmentTool(message: Message) {
           "この依頼での添付ファイル取得回数の上限に達しました。",
         );
       }
-      if (
-        message.inGuild() &&
-        !message.channel
-          .permissionsFor(message.member ?? message.author)
-          ?.has([
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.ReadMessageHistory,
-          ])
-      ) {
+      const channel = message.channel;
+      if (!channel || !("messages" in channel))
+        throw new RangeError("チャンネルを取得できませんでした。");
+      const requiredPermissions = [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.ReadMessageHistory,
+      ];
+      const canRead =
+        "memberPermissions" in message
+          ? !message.inGuild() ||
+            message.memberPermissions?.has(requiredPermissions)
+          : !message.inGuild() ||
+            message.channel
+              .permissionsFor(message.member ?? message.author)
+              ?.has(requiredPermissions);
+      if (!canRead) {
         throw new RangeError(
           "このチャンネルのメッセージ履歴を読む権限がありません。",
         );
       }
 
-      const source = await message.channel.messages.fetch({
+      const source = await channel.messages.fetch({
         message: messageId,
         cache: false,
         force: true,
