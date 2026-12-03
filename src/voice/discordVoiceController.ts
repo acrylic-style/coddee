@@ -59,6 +59,10 @@ export class DiscordVoiceController {
     this.openai = new OpenAI({ apiKey: options.apiKey, timeout: 60_000 });
   }
 
+  has(guildId: string): boolean {
+    return this.meetings.has(guildId);
+  }
+
   async join(message: Message): Promise<void> {
     const guild = message.guild;
     const channel = message.member?.voice.channel;

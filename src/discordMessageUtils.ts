@@ -53,6 +53,7 @@ export function buildHelpMessage(): string {
     "- `/goal start objective:<完了条件>` で Goal を開始。 `/goal status` で確認、`/goal pause` で一時停止、`/goal resume` で再開、`/goal clear` で解除",
     "- `@bot status` で状態確認",
     "- `@bot reset` で会話リセット",
+    "- `@bot voice live` で参加中のVCの音声対話を開始",
     "- `@bot voice join` で議事録を開始し、`@bot voice leave` で終了",
     "- 自然な文章でリマインドの作成・一覧・変更・削除",
   ].join("\n");

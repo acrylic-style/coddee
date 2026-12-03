@@ -11,7 +11,7 @@ import { SessionPersistenceStore } from "./sessionPersistenceStore.js";
 
 export class CodexSessionManager {
   private readonly sessions = new Map<string, SessionState>();
-  private readonly activeAuthors = new Map<string, string>();
+  private readonly activeRequests = new Map<string, TurnRequest>();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly persistedSessions: Record<string, PersistedSessionRecord>;
 
@@ -60,9 +60,16 @@ export class CodexSessionManager {
     sessionKey: string,
     authorId: string,
     text: string,
+    expectedMessageId?: string,
   ): Promise<boolean> {
+    const active = this.activeRequests.get(sessionKey);
     const sessionId = this.sessions.get(sessionKey)?.sessionId;
-    if (!sessionId || this.activeAuthors.get(sessionKey) !== authorId) {
+    if (
+      !sessionId ||
+      active?.authorId !== authorId ||
+      (expectedMessageId !== undefined &&
+        active.messageId !== expectedMessageId)
+    ) {
       return false;
     }
     return this.runtime.steerTurn?.(sessionId, text) ?? false;
@@ -74,7 +81,7 @@ export class CodexSessionManager {
     command: GoalCommand,
   ) {
     const sessionId = this.sessions.get(sessionKey)?.sessionId;
-    const owner = this.activeAuthors.get(sessionKey);
+    const owner = this.activeRequests.get(sessionKey)?.authorId;
     if (!sessionId || !owner) return;
     if (command.action !== "status" && owner !== authorId)
       return Promise.resolve(
@@ -169,7 +176,7 @@ export class CodexSessionManager {
     }
 
     state.busy = true;
-    if (turn.authorId) this.activeAuthors.set(state.sessionKey, turn.authorId);
+    this.activeRequests.set(state.sessionKey, turn);
 
     try {
       let startedFromPersistedThread = false;
@@ -228,7 +235,7 @@ export class CodexSessionManager {
 
       return result;
     } finally {
-      this.activeAuthors.delete(state.sessionKey);
+      this.activeRequests.delete(state.sessionKey);
       state.pendingTurns.splice(state.pendingTurns.indexOf(turn), 1);
       state.lastUsedAt = Date.now();
       state.busy = false;

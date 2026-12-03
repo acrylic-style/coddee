@@ -78,6 +78,39 @@ class InMemoryPersistenceStore extends SessionPersistenceStore {
 }
 
 describe("CodexSessionManager", () => {
+  it("steers only the expected active request from the same author", async () => {
+    const runtime = Object.assign(new FakeRuntime(), {
+      steerTurn: async () => true,
+    });
+    const manager = new CodexSessionManager(
+      runtime,
+      "C:/workdir",
+      new InMemoryPersistenceStore(),
+      {},
+    );
+    await manager.enqueueTurn(
+      "channel-1",
+      {
+        messageId: "text-turn",
+        authorId: "alice",
+        channelId: "a",
+        input: "first",
+        requestedAt: Date.now(),
+      },
+      async () => {
+        await expect(
+          manager.steerTurn("channel-1", "alice", "update", "voice-turn"),
+        ).resolves.toBe(false);
+        await expect(
+          manager.steerTurn("channel-1", "bob", "update", "text-turn"),
+        ).resolves.toBe(false);
+        await expect(
+          manager.steerTurn("channel-1", "alice", "update", "text-turn"),
+        ).resolves.toBe(true);
+      },
+    );
+  });
+
   it("serializes turns per channel", async () => {
     const runtime = new FakeRuntime();
     const store = new InMemoryPersistenceStore();
