@@ -27,8 +27,8 @@ importers:
         specifier: ^4.13.23
         version: 4.13.23
       openai:
-        specifier: ^7.2.0
-        version: 7.66.0(undici@6.29.1)(ws@8.23.1)
+        specifier: 7.61.0
+        version: 7.61.0(undici@6.29.1)(ws@8.23.1)
       opusscript:
         specifier: ^0.0.8
         version: 0.0.8
@@ -700,8 +700,8 @@ packages:
     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
     hasBin: true
 
-  openai@7.66.0:
-    resolution: {integrity: sha512-AXfQi48W5iEJkDrIy5eJbrHTQ47bq+3FNkGQ/9IvrZW5Iu3ySRiFooX0EvKbYntNc7QeiMY/GqzaenacsYEjXA==}
+  openai@7.61.0:
+    resolution: {integrity: sha512-Tl030M8hWYLIloVJo0UKaIwpzGxBASgeR8/Fa+rOJAhQQSVSSv4jYp0rdDmPmUkox13x/t3jlCoklPkcOCqKFg==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
@@ -1462,7 +1462,7 @@ snapshots:
 
   nanoid@3.3.20: {}
 
-  openai@7.66.0(undici@6.29.1)(ws@8.23.1):
+  openai@7.61.0(undici@6.29.1)(ws@8.23.1):
     optionalDependencies:
       undici: 6.29.1
       ws: 8.23.1

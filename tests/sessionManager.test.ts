@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CodexSessionManager } from "../src/sessionManager.js";
 import { SessionPersistenceStore } from "../src/sessionPersistenceStore.js";
 import type {
   CodexInput,
   CodexProgressCallback,
   CodexRuntimeAdapter,
+  PersistedSessionRecord,
 } from "../src/types.js";
 
 class FakeRuntime implements CodexRuntimeAdapter {
@@ -52,10 +53,7 @@ class FakeRuntime implements CodexRuntimeAdapter {
 }
 
 class InMemoryPersistenceStore extends SessionPersistenceStore {
-  public records: Record<
-    string,
-    { threadId: string; workdir: string; lastUsedAt: number }
-  > = {};
+  public records: Record<string, PersistedSessionRecord> = {};
 
   constructor() {
     super("ignored.json");
@@ -68,16 +66,49 @@ class InMemoryPersistenceStore extends SessionPersistenceStore {
   }
 
   override async saveAll(
-    records: Record<
-      string,
-      { threadId: string; workdir: string; lastUsedAt: number }
-    >,
+    records: Record<string, PersistedSessionRecord>,
   ): Promise<void> {
     this.records = { ...records };
   }
 }
 
 describe("CodexSessionManager", () => {
+  it("persists model settings before the first turn, isolates sessions, and clears them on reset", async () => {
+    const runtime = new FakeRuntime();
+    const sendTurn = vi.spyOn(runtime, "sendTurn");
+    const store = new InMemoryPersistenceStore();
+    const manager = new CodexSessionManager(runtime, "/repo", store, {});
+    await manager.setModelSetting("a", "/repo", "reasoningLevel", "high");
+    await manager.setModelSetting("a", "/repo", "model", "gpt-example");
+    await manager.setModelSetting("a", "/repo", "serviceTier", "fast");
+    const restored = new CodexSessionManager(
+      runtime,
+      "/repo",
+      store,
+      await store.load(),
+    );
+    const run = (key: string) =>
+      restored.enqueueTurn(key, {
+        messageId: "message",
+        channelId: key,
+        input: "question",
+        requestedAt: Date.now(),
+      });
+    await run("a");
+    await run("b");
+    await restored.setModelSetting("a", "/repo", "reasoningLevel", undefined);
+    await run("a");
+    await restored.setModelSetting("a", "/repo", "reasoningLevel", "high");
+    await restored.resetSession("a");
+    await run("a");
+    expect(sendTurn.mock.calls.map((args) => (args as unknown[])[9])).toEqual([
+      { reasoningLevel: "high", model: "gpt-example", serviceTier: "fast" },
+      {},
+      { model: "gpt-example", serviceTier: "fast" },
+      {},
+    ]);
+  });
+
   it("steers only the expected active request from the same author", async () => {
     const runtime = Object.assign(new FakeRuntime(), {
       steerTurn: async () => true,

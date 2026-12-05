@@ -4,6 +4,7 @@ import type {
   CodexTurnResult,
   GoalCommand,
   PersistedSessionRecord,
+  SessionModelSettings,
   SessionState,
   TurnRequest,
 } from "./types.js";
@@ -34,6 +35,9 @@ export class CodexSessionManager {
       sessionKey,
       sessionId: null,
       persistedThreadId: this.persistedSessions[sessionKey]?.threadId ?? null,
+      reasoningLevel: this.persistedSessions[sessionKey]?.reasoningLevel,
+      model: this.persistedSessions[sessionKey]?.model,
+      serviceTier: this.persistedSessions[sessionKey]?.serviceTier,
       busy: false,
       pendingTurns: [],
       currentWorkdir: this.persistedSessions[sessionKey]?.workdir ?? workdir,
@@ -41,6 +45,24 @@ export class CodexSessionManager {
     };
     this.sessions.set(sessionKey, created);
     return created;
+  }
+
+  async setModelSetting<K extends keyof SessionModelSettings>(
+    sessionKey: string,
+    workdir: string | undefined,
+    setting: K,
+    value: SessionModelSettings[K],
+  ): Promise<void> {
+    const state = this.getOrCreateState(sessionKey, workdir);
+    const settings: SessionModelSettings = state;
+    const previous = settings[setting];
+    settings[setting] = value;
+    try {
+      await this.persistThread(state, state.persistedThreadId);
+    } catch (error) {
+      if (settings[setting] === value) settings[setting] = previous;
+      throw error;
+    }
   }
 
   async enqueueTurn(
@@ -103,6 +125,9 @@ export class CodexSessionManager {
 
       state.sessionId = null;
       state.persistedThreadId = null;
+      state.reasoningLevel = undefined;
+      state.model = undefined;
+      state.serviceTier = undefined;
       state.busy = false;
       state.lastUsedAt = Date.now();
       delete this.persistedSessions[sessionKey];
@@ -179,6 +204,8 @@ export class CodexSessionManager {
     this.activeRequests.set(state.sessionKey, turn);
 
     try {
+      const { reasoningLevel, model, serviceTier } = state;
+      const modelSettings = { reasoningLevel, model, serviceTier };
       let startedFromPersistedThread = false;
       if (!state.sessionId) {
         const session = await this.runtime.startSession(
@@ -201,11 +228,15 @@ export class CodexSessionManager {
           turn.discordAttachmentDownload,
           turn.goal,
           turn.goal ? (id) => this.persistThread(state, id) : undefined,
+          modelSettings,
         );
       } catch (error) {
         if (
           !startedFromPersistedThread ||
           turn.goal ||
+          model ||
+          serviceTier ||
+          reasoningLevel ||
           turn.approve ||
           turn.protectedFetch
         ) {
@@ -215,8 +246,7 @@ export class CodexSessionManager {
         await this.runtime.closeSession(state.sessionId);
         state.sessionId = null;
         state.persistedThreadId = null;
-        delete this.persistedSessions[state.sessionKey];
-        await this.persistenceStore.saveAll(this.persistedSessions);
+        await this.persistThread(state, null);
 
         const freshSession = await this.runtime.startSession(
           state.currentWorkdir,
@@ -230,6 +260,9 @@ export class CodexSessionManager {
           turn.protectedFetch,
           turn.messageHistory,
           turn.discordAttachmentDownload,
+          undefined,
+          undefined,
+          modelSettings,
         );
       }
 
@@ -246,13 +279,26 @@ export class CodexSessionManager {
       }
     }
   }
-  private async persistThread(state: SessionState, threadId: string) {
+  private async persistThread(state: SessionState, threadId: string | null) {
     state.persistedThreadId = threadId;
-    this.persistedSessions[state.sessionKey] = {
+    const previous = this.persistedSessions[state.sessionKey];
+    const record = {
       threadId,
+      reasoningLevel: state.reasoningLevel,
+      model: state.model,
+      serviceTier: state.serviceTier,
       workdir: state.currentWorkdir,
       lastUsedAt: Date.now(),
     };
-    await this.persistenceStore.saveAll(this.persistedSessions);
+    this.persistedSessions[state.sessionKey] = record;
+    try {
+      await this.persistenceStore.saveAll(this.persistedSessions);
+    } catch (error) {
+      if (this.persistedSessions[state.sessionKey] === record) {
+        if (previous) this.persistedSessions[state.sessionKey] = previous;
+        else delete this.persistedSessions[state.sessionKey];
+      }
+      throw error;
+    }
   }
 }

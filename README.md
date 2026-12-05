@@ -19,6 +19,9 @@ Discordの通常のテキスト依頼でCodexの自動レビュー（Approve for
 - `/goal start objective:<完了条件>`: このチャンネルやスレッドの Codex に Goal を設定して開始
 - `/goal status`: 現在の Goal を確認
 - `/goal pause` / `/goal resume` / `/goal clear`: 一時停止・再開・解除
+- `/reasoning level:high` で、このチャンネルまたはスレッドの Codex セッションの推論レベルを設定します。`/reasoning` で確認、`/reasoning level:default` で Codex の既定値に戻せます。`read_only:true` を指定すると `@bot read:` のセッションを対象にします。設定は次に開始するターンから適用され、Bot の再起動後も保持されます。利用可能なレベルはモデルによって異なります。
+- `/model id:gpt-6.2-sol` でモデルIDを設定し、`/model id:default` で Codex の既定値に戻します。
+- `/service-tier tier:standard` または `/service-tier tier:fast` でサービスティアを設定します。`/model` と `/service-tier` は引数を省略すると設定を表示します。どちらも `read_only:true` で読み取り専用セッションを対象にできます。
 - `/workdir path:<ディレクトリ>` で、そのチャンネルまたはスレッドの作業ディレクトリを変更。許可ユーザーのみ実行でき、変更後の依頼から新しいCodexセッションを使います。設定は再起動後も保持されます。相対パスは `CODEX_WORKDIR_ROOT` を基準とし、絶対パスも同じルート内に限定されます。ルートの既定値は `CODEX_WORKDIR` です。
 - `@bot reset`: セッションを破棄
 - `@bot voice live`: 参加中のVCでGPT-Live音声対話を開始

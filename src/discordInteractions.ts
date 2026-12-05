@@ -14,15 +14,54 @@ import { CodexSessionManager } from "./sessionManager.js";
 import { ReminderStore } from "./reminderStore.js";
 import { createCloudflareAccessFetch } from "./cloudflareAccessFetch.js";
 import { DiscordLiveController } from "./voice/discordLiveController.js";
-import type { GoalCommand } from "./types.js";
+import {
+  REASONING_LEVELS,
+  SERVICE_TIERS,
+  type ServiceTier,
+  type ReasoningLevel,
+  type GoalCommand,
+} from "./types.js";
 import type { AppConfig } from "./config.js";
 import type { createDiscordApproval } from "./discordApproval.js";
+
+const sessionSettingCommands = [
+  {
+    name: "reasoning",
+    field: "reasoningLevel",
+    option: "level",
+    label: "推論レベル",
+    description: "省略すると現在の設定を表示",
+    choices: ["default", ...REASONING_LEVELS],
+    valid: (value: string) =>
+      value === "default" || REASONING_LEVELS.some((level) => level === value),
+  },
+  {
+    name: "model",
+    field: "model",
+    option: "id",
+    label: "モデル",
+    description: "モデルID、または既定に戻す default",
+    choices: undefined,
+    valid: (value: string) =>
+      /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value),
+  },
+  {
+    name: "service-tier",
+    field: "serviceTier",
+    option: "tier",
+    label: "サービスティア",
+    description: "省略すると現在の設定を表示",
+    choices: SERVICE_TIERS,
+    valid: (value: string) => SERVICE_TIERS.some((tier) => tier === value),
+  },
+] as const;
 
 export interface DiscordCommandServices {
   client: Client;
   config: AppConfig;
   logger: Logger;
   sessions: CodexSessionManager;
+  textReadSessions: CodexSessionManager;
   channelWorkdirs: ChannelWorkdirs;
   reminderStore: ReminderStore;
   liveVoice: DiscordLiveController | null;
@@ -37,6 +76,7 @@ export function registerDiscordInteractions({
   config,
   logger,
   sessions,
+  textReadSessions,
   channelWorkdirs,
   reminderStore,
   liveVoice,
@@ -58,7 +98,9 @@ export function registerDiscordInteractions({
 
     if (
       !interaction.isChatInputCommand() ||
-      !["workdir", "goal"].includes(interaction.commandName)
+      !["workdir", "goal", "reasoning", "model", "service-tier"].includes(
+        interaction.commandName,
+      )
     )
       return;
     if (!config.allowedDiscordUserIds.has(interaction.user.id)) {
@@ -69,6 +111,48 @@ export function registerDiscordInteractions({
       return;
     }
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const setting = sessionSettingCommands.find(
+      (entry) => entry.name === interaction.commandName,
+    );
+    if (setting) {
+      try {
+        const value = interaction.options.getString(setting.option)?.trim();
+        if (value !== undefined && !setting.valid(value)) {
+          await interaction.editReply("指定した設定値を使用できません。");
+          return;
+        }
+        const readOnly = interaction.options.getBoolean("read_only") ?? false;
+        const manager = readOnly ? textReadSessions : sessions;
+        const override = await channelWorkdirs.get(interaction.channelId);
+        const key = discordSessionKey(
+          interaction.channelId,
+          override?.revision,
+        );
+        if (value !== undefined) {
+          await manager.setModelSetting(
+            key,
+            override?.workdir,
+            setting.field,
+            setting.name !== "service-tier" && value === "default"
+              ? undefined
+              : value,
+          );
+        }
+        const current = manager.getOrCreateState(key, override?.workdir)[
+          setting.field
+        ];
+        await interaction.editReply(
+          `${readOnly ? "読み取り専用" : "通常"}セッションの${setting.label}は \`${current ?? "default"}\` です。`,
+        );
+      } catch (error) {
+        logger.error("Session setting command failed", {
+          command: setting.name,
+          error: String(error),
+        });
+        await interaction.editReply("セッション設定を処理できませんでした。");
+      }
+      return;
+    }
     if (interaction.commandName === "goal") {
       const subcommand = interaction.options.getSubcommand();
       const objective =
@@ -243,6 +327,37 @@ export function registerDiscordInteractions({
   });
 
   client.once("clientReady", () => {
+    for (const setting of sessionSettingCommands) {
+      void client.application?.commands
+        .create(
+          new SlashCommandBuilder()
+            .setName(setting.name)
+            .setDescription(`このセッションの${setting.label}を確認・変更する`)
+            .addStringOption((option) => {
+              option
+                .setName(setting.option)
+                .setDescription(setting.description);
+              if (setting.choices) {
+                option.addChoices(
+                  ...setting.choices.map((value) => ({ name: value, value })),
+                );
+              }
+              return option;
+            })
+            .addBooleanOption((option) =>
+              option
+                .setName("read_only")
+                .setDescription("読み取り専用セッションを対象にする"),
+            ),
+        )
+        .catch((error: unknown) =>
+          logger.error("Failed to register session setting command", {
+            command: setting.name,
+            error: String(error),
+          }),
+        );
+    }
+
     void client.application?.commands
       .create(
         new SlashCommandBuilder()

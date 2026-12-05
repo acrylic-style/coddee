@@ -1,3 +1,24 @@
+export const REASONING_LEVELS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const;
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
+
+export const SERVICE_TIERS = ["standard", "fast"] as const;
+export type ServiceTier = (typeof SERVICE_TIERS)[number];
+
+export interface SessionModelSettings {
+  reasoningLevel?: ReasoningLevel;
+  model?: string;
+  serviceTier?: ServiceTier;
+}
+
 export type CodexUserInput =
   | {
       type: "text";
@@ -35,7 +56,7 @@ export interface TurnRequest {
   discordAttachmentDownload?: DiscordAttachmentDownload;
 }
 
-export interface SessionState {
+export interface SessionState extends SessionModelSettings {
   sessionKey: string;
   sessionId: string | null;
   persistedThreadId: string | null;
@@ -102,6 +123,7 @@ export interface CodexRuntimeAdapter {
     discordAttachmentDownload?: DiscordAttachmentDownload,
     goal?: GoalCommand,
     onThreadStarted?: (threadId: string) => Promise<void>,
+    modelSettings?: SessionModelSettings,
   ): Promise<CodexTurnResult>;
   controlGoal?(
     sessionId: string,
@@ -113,8 +135,8 @@ export interface CodexRuntimeAdapter {
   closeSession(sessionId: string): Promise<void>;
 }
 
-export interface PersistedSessionRecord {
-  threadId: string;
+export interface PersistedSessionRecord extends SessionModelSettings {
+  threadId: string | null;
   workdir: string;
   lastUsedAt: number;
 }

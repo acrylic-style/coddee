@@ -78,8 +78,16 @@ export async function* appServerTurn(
     steer: ((text: string) => Promise<boolean>) | undefined,
   ) => void,
   goalRun?: GoalRun,
+  {
+    reasoningLevel,
+    model,
+    serviceTier,
+  }: import("../types.js").SessionModelSettings = {},
 ): AsyncGenerator<ThreadEvent> {
   const args = [codexCliPath(), "app-server"];
+  if (reasoningLevel) {
+    args.push("--config", `model_reasoning_effort="${reasoningLevel}"`);
+  }
   if (goalRun) args.push("--enable", "goals");
   const child = spawn(process.execPath, args, {
     cwd,
@@ -328,6 +336,10 @@ export async function* appServerTurn(
         request(2, threadId ? "thread/resume" : "thread/start", {
           ...(threadId ? { threadId } : {}),
           cwd,
+          ...(model ? { model } : {}),
+          ...(serviceTier
+            ? { serviceTier: serviceTier === "standard" ? "default" : "fast" }
+            : {}),
           sandbox: approve ? "workspace-write" : "read-only",
           approvalPolicy: approve ? "on-request" : "never",
           approvalsReviewer: approve ? approvalsReviewer : "user",
@@ -368,6 +380,14 @@ export async function* appServerTurn(
         }
         request(3, "turn/start", {
           threadId,
+          ...(reasoningLevel ? { effort: reasoningLevel } : {}),
+          ...(model ? { model } : {}),
+          ...(serviceTier
+            ? {
+                serviceTierForTurn:
+                  serviceTier === "standard" ? "default" : "fast",
+              }
+            : {}),
           outputSchema: webEnabled ? WEB_OUTPUT_SCHEMA : REMINDER_OUTPUT_SCHEMA,
           input:
             typeof input === "string"

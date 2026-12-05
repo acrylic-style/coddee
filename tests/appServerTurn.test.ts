@@ -53,6 +53,7 @@ it.each(["user", "auto_review"] as const)(
     const stdout = new PassThrough();
     const responses: object[] = [];
     let threadParams: unknown;
+    let turnParams: unknown;
     const emit = (event: object) => {
       queueMicrotask(() => stdout.write(JSON.stringify(event) + "\n"));
     };
@@ -65,6 +66,7 @@ it.each(["user", "auto_review"] as const)(
           emit({ id: 2, result: { thread: { id: threadId } } });
         }
         if (event.method === "turn/start") {
+          turnParams = event.params;
           requests.forEach((request, index) =>
             emit({ ...request, id: 100 + index }),
           );
@@ -99,9 +101,23 @@ it.each(["user", "auto_review"] as const)(
         reviewer,
         undefined,
         download,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        {
+          reasoningLevel: "high",
+          model: "gpt-example",
+          serviceTier: "standard",
+        },
       ),
     );
 
+    expect(turnParams).toMatchObject({
+      effort: "high",
+      model: "gpt-example",
+      serviceTierForTurn: "default",
+    });
     expect(threadParams).toMatchObject({
       approvalPolicy: "on-request",
       approvalsReviewer: reviewer,

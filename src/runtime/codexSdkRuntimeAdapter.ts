@@ -68,21 +68,7 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
     workdir: string,
     persistedThreadId?: string,
   ): Promise<{ sessionId: string }> {
-    const threadOptions = {
-      workingDirectory: workdir,
-      skipGitRepoCheck: true,
-      approvalPolicy: "never" as const,
-      sandboxMode:
-        this.executionMode === "read-only"
-          ? ("read-only" as const)
-          : this.executionMode === "write-enabled"
-            ? ("workspace-write" as const)
-            : ("danger-full-access" as const),
-      networkAccessEnabled: this.executionMode === "unrestricted",
-    };
-    const thread = persistedThreadId
-      ? this.codex.resumeThread(persistedThreadId, threadOptions)
-      : this.codex.startThread(threadOptions);
+    const thread = this.createThread(workdir, persistedThreadId);
     const sessionId = this.extractSessionId();
 
     this.sessions.set(sessionId, {
@@ -103,6 +89,41 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
     return { sessionId };
   }
 
+  private createThread(
+    workdir: string,
+    persistedThreadId?: string,
+    {
+      reasoningLevel,
+      model,
+      serviceTier,
+    }: import("../types.js").SessionModelSettings = {},
+  ) {
+    const threadOptions = {
+      workingDirectory: workdir,
+      modelReasoningEffort: reasoningLevel,
+      model,
+      skipGitRepoCheck: true,
+      approvalPolicy: "never" as const,
+      sandboxMode:
+        this.executionMode === "read-only"
+          ? ("read-only" as const)
+          : this.executionMode === "write-enabled"
+            ? ("workspace-write" as const)
+            : ("danger-full-access" as const),
+      networkAccessEnabled: this.executionMode === "unrestricted",
+    };
+    const codex = serviceTier
+      ? new Codex({
+          config: {
+            service_tier: serviceTier === "standard" ? "default" : "fast",
+          },
+        })
+      : this.codex;
+    return persistedThreadId
+      ? codex.resumeThread(persistedThreadId, threadOptions)
+      : codex.startThread(threadOptions);
+  }
+
   async sendTurn(
     sessionId: string,
     input: CodexInput,
@@ -113,6 +134,7 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
     discordAttachmentDownload?: DiscordAttachmentDownload,
     goal?: GoalCommand,
     onThreadStarted?: (threadId: string) => Promise<void>,
+    modelSettings?: import("../types.js").SessionModelSettings,
   ): Promise<CodexTurnResult> {
     const session = this.getSession(sessionId);
     let goalStatus = "";
@@ -147,9 +169,21 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
                 session.controlGoal = control;
               },
             },
+            modelSettings,
           )
         : (
-            await session.thread.runStreamed(input, {
+            await (
+              modelSettings?.reasoningLevel ||
+              modelSettings?.model ||
+              modelSettings?.serviceTier ||
+              (session.thread.id ?? null) !== session.persistedThreadId
+                ? this.createThread(
+                    session.workdir,
+                    session.persistedThreadId ?? undefined,
+                    modelSettings,
+                  )
+                : session.thread
+            ).runStreamed(input, {
               outputSchema: this.options.webEnabled
                 ? WEB_OUTPUT_SCHEMA
                 : REMINDER_OUTPUT_SCHEMA,
@@ -194,7 +228,7 @@ export class CodexSdkRuntimeAdapter implements CodexRuntimeAdapter {
       await progressScheduler?.close();
     }
 
-    session.persistedThreadId = session.thread.id ?? session.persistedThreadId;
+    session.persistedThreadId = session.persistedThreadId ?? session.thread.id;
     if (goal)
       return { text: [goalStatus, finalResponse].filter(Boolean).join("\n\n") };
     const parsed = JSON.parse(finalResponse) as {

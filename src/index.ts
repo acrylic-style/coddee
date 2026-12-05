@@ -134,7 +134,7 @@ async function main(): Promise<void> {
     discordSessionKey,
     createApproval: createDiscordApproval(logger),
   };
-  registerDiscordInteractions(discordServices);
+  registerDiscordInteractions({ ...discordServices, textReadSessions });
   registerDiscordMessages({
     ...discordServices,
     textReadSessions,
