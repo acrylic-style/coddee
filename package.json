@@ -17,7 +17,7 @@
   "dependencies": {
     "@discordjs/voice": "^0.19.2",
     "@hono/node-server": "^2.1.11",
-    "@openai/codex-sdk": "^0.171.0",
+    "@openai/codex-sdk": "^0.177.3",
     "discord.js": "^14.21.0",
     "dotenv": "^17.2.1",
     "hono": "^4.13.23",
